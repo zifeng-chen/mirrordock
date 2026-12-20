@@ -58,15 +58,17 @@ jobs:
         shell: bash
         run: |
           echo "=== 内置工具检查 ==="
+          PLAT=macos
+          EXE=""
           if [ "${{ runner.os }}" = "Windows" ]; then
-            ls -R src-tauri/resources/tools/windows | head -30
-            test -f src-tauri/resources/tools/windows/scrcpy.exe
-            test -f src-tauri/resources/tools/windows/adb.exe
-          else
-            ls -R src-tauri/resources/tools/macos | head -30
-            test -f src-tauri/resources/tools/macos/scrcpy
-            test -f src-tauri/resources/tools/macos/adb
+            PLAT=windows
+            EXE=".exe"
           fi
+          DIR="src-tauri/resources/tools/$PLAT"
+          echo "目标目录: $DIR"
+          ls -la "$DIR"
+          test -f "$DIR/scrcpy$EXE" || { echo "缺少 scrcpy$EXE"; exit 1; }
+          test -f "$DIR/adb$EXE" || { echo "缺少 adb$EXE"; exit 1; }
           echo "工具已就位"
 
       - name: Build

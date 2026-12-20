@@ -116,15 +116,21 @@ function extract(archive, outDir, kind) {
 }
 
 function flatten(dir) {
-  // scrcpy 包里通常有一层同名目录，把内容上提一层便于查找
-  const entries = fs.readdirSync(dir, { withFileTypes: true })
+  // scrcpy 包里通常有一层同名目录，把内容上提一层便于查找。
+  // 注意：目录里可能有 .gitkeep，判断时须忽略它，否则上提不会执行。
+  const IGNORE = new Set(['.gitkeep', '.DS_Store', 'Thumbs.db'])
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !IGNORE.has(e.name))
   const dirs = entries.filter((e) => e.isDirectory())
   const files = entries.filter((e) => e.isFile())
 
   if (files.length === 0 && dirs.length === 1) {
     const inner = path.join(dir, dirs[0].name)
     for (const item of fs.readdirSync(inner)) {
-      fs.renameSync(path.join(inner, item), path.join(dir, item))
+      const from = path.join(inner, item)
+      const to = path.join(dir, item)
+      // 目标已存在时先删除，避免 Windows 上 rename 失败
+      if (fs.existsSync(to)) fs.rmSync(to, { recursive: true, force: true })
+      fs.renameSync(from, to)
     }
     fs.rmdirSync(inner)
   }
