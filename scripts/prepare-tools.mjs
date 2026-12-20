@@ -230,6 +230,15 @@ async function main() {
   }
 
   console.log('[准备工具] 完成：scrcpy 与 adb 均已就位')
+
+  // hdc（鸿蒙）没有官方独立分发，只能从 DevEco Studio 提取，体积达数 GB，
+  // 因此这里只做探测：仓库里预置了就保留，没有就跳过，不阻塞构建。
+  const hdcPath = path.join(target, `hdc${sfx}`)
+  if (fs.existsSync(hdcPath)) {
+    console.log('[准备工具] 已检测到预置的 hdc，鸿蒙投屏可用')
+  } else {
+    console.log('[准备工具] 未预置 hdc，鸿蒙投屏将不可用（不影响安卓与 iPhone）')
+  }
 }
 
 main().catch((e) => {

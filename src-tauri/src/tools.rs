@@ -11,6 +11,7 @@ pub struct ToolStatus {
     pub scrcpy: bool,
     pub adb: bool,
     pub uxplay: bool,
+    pub hdc: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -18,6 +19,7 @@ pub struct ToolPaths {
     pub scrcpy: Option<PathBuf>,
     pub adb: Option<PathBuf>,
     pub uxplay: Option<PathBuf>,
+    pub hdc: Option<PathBuf>,
     pub bin_dir: PathBuf,
 }
 
@@ -94,6 +96,8 @@ pub fn locate_tools(resource_dir: &Path) -> ToolPaths {
     let mut scrcpy = None;
     let mut adb = None;
     let mut uxplay = None;
+    let mut hdc = None;
+    let hdc_name = format!("hdc{sfx}");
 
     for root in &roots {
         if scrcpy.is_none() {
@@ -105,7 +109,10 @@ pub fn locate_tools(resource_dir: &Path) -> ToolPaths {
         if uxplay.is_none() {
             uxplay = find_uxplay(root);
         }
-        if scrcpy.is_some() && adb.is_some() {
+        if hdc.is_none() {
+            hdc = find_exe(root, &hdc_name);
+        }
+        if scrcpy.is_some() && adb.is_some() && hdc.is_some() {
             break;
         }
     }
@@ -114,6 +121,7 @@ pub fn locate_tools(resource_dir: &Path) -> ToolPaths {
         scrcpy,
         adb,
         uxplay,
+        hdc,
         bin_dir: roots.first().cloned().unwrap_or_else(|| resource_dir.to_path_buf()),
     }
 }
