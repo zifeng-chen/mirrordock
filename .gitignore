@@ -1,0 +1,12 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.log
+.DS_Store
+.vscode/
+.idea/
+
+# 构建时下载的投屏工具，不入库（由 npm run prepare-tools 生成）
+src-tauri/resources/tools/*
+!src-tauri/resources/tools/*/.gitkeep

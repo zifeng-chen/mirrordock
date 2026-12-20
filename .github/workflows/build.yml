@@ -1,0 +1,90 @@
+name: Build Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            label: macOS-AppleSilicon
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            label: macOS-Intel
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            label: Windows-x64
+
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.label }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - name: Install npm deps
+        run: npm ci
+
+      # 下载对应平台的 scrcpy 并解压到 src-tauri/resources/tools/，
+      # Tauri 打包时会把它一并放进安装目录，实现"内置工具"。
+      - name: Prepare bundled tools
+        run: npm run prepare-tools -- --force
+
+      - name: Verify tools present
+        shell: bash
+        run: |
+          echo "=== 内置工具检查 ==="
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            ls -R src-tauri/resources/tools/windows | head -30
+            test -f src-tauri/resources/tools/windows/scrcpy.exe
+            test -f src-tauri/resources/tools/windows/adb.exe
+          else
+            ls -R src-tauri/resources/tools/macos | head -30
+            test -f src-tauri/resources/tools/macos/scrcpy
+            test -f src-tauri/resources/tools/macos/adb
+          fi
+          echo "工具已就位"
+
+      - name: Build
+        run: npm run tauri build -- --target ${{ matrix.target }}
+
+      - name: Collect bundles
+        shell: bash
+        run: |
+          mkdir -p out
+          find src-tauri/target/${{ matrix.target }}/release/bundle -type f \
+            \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' \) \
+            -exec cp {} out/ \; 2>/dev/null || true
+          ls -lh out || true
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: MirrorDock-${{ matrix.label }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
