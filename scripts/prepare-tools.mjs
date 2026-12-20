@@ -84,11 +84,16 @@ function download(url, dest, redirects = 0) {
           }
         })
         res.pipe(out)
-        out.on('finish', () => {
+        out.on('close', () => {
+          // close 在文件描述符完全释放后触发，Windows 上也安全
           process.stdout.write(`  下载完成 ${(got / 1048576).toFixed(1)} MB\n`)
-          out.close(() => resolve())
+          if (total > 0 && got !== total) {
+            return reject(new Error(`下载不完整: ${got}/${total} 字节`))
+          }
+          resolve()
         })
         out.on('error', reject)
+        res.on('error', reject)
       })
       .on('error', reject)
   })
@@ -97,19 +102,29 @@ function download(url, dest, redirects = 0) {
 function extract(archive, outDir, kind) {
   fs.mkdirSync(outDir, { recursive: true })
   if (kind === 'zip') {
+    // 用系统工具解压 zip，跨平台分支处理，避免依赖 npm 包
     if (process.platform === 'win32') {
-      execFileSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-Command',
-          `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${outDir}' -Force`,
-        ],
-        { stdio: 'inherit' },
-      )
-    } else {
-      execFileSync('unzip', ['-o', '-q', archive, '-d', outDir], { stdio: 'inherit' })
+      // Windows: 优先用 tar（Win10 1803+ 内置 bsdtar，支持 zip）
+      try {
+        execFileSync('tar', ['-xf', archive, '-C', outDir], { stdio: 'inherit' })
+        return
+      } catch {
+        // 回退到 PowerShell，注意路径需转义单引号
+        const esc = (s) => s.replace(/'/g, "''")
+        execFileSync(
+          'powershell',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath '${esc(archive)}' -DestinationPath '${esc(outDir)}' -Force`,
+          ],
+          { stdio: 'inherit' },
+        )
+        return
+      }
     }
+    execFileSync('unzip', ['-o', '-q', archive, '-d', outDir], { stdio: 'inherit' })
   } else {
     execFileSync('tar', ['-xzf', archive, '-C', outDir], { stdio: 'inherit' })
   }
@@ -164,35 +179,63 @@ async function main() {
   fs.mkdirSync(target, { recursive: true })
 
   const asset = scrcpyAsset()
-  const tmp = path.join(target, `_${asset.file}`)
+  // 压缩包放到系统临时目录，避免污染目标目录、也避免 Windows 文件锁影响 flatten
+  const os = await import('node:os')
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mirrordock-'))
+  const tmp = path.join(tmpDir, asset.file)
 
   console.log(`[准备工具] 下载 ${asset.url}`)
+  console.log(`[准备工具] 临时文件 ${tmp}`)
   await download(asset.url, tmp)
+
+  const dlSize = fs.statSync(tmp).size
+  console.log(`[准备工具] 下载文件大小: ${dlSize} 字节`)
+  if (dlSize < 1024 * 1024) {
+    throw new Error(`下载文件过小 (${dlSize} 字节)，可能不是有效压缩包`)
+  }
 
   console.log('[准备工具] 解压')
   extract(tmp, target, asset.kind)
-  fs.rmSync(tmp, { force: true })
 
-  flatten(target)
-  ensureExecutable(target)
-
-  // 校验关键文件
-  const has = (n) => fs.existsSync(path.join(target, n))
-  const sfx = process.platform === 'win32' ? '.exe' : ''
-  if (!has(`scrcpy${sfx}`) && !has('scrcpy')) {
-    throw new Error('解压后未找到 scrcpy 可执行文件，请检查包结构')
-  }
-
-  console.log('[准备工具] 完成')
+  console.log('[准备工具] 解压后目录内容:')
   for (const f of fs.readdirSync(target)) {
     const p = path.join(target, f)
-    if (fs.statSync(p).isFile()) {
-      console.log(`  ${f}`)
-    }
+    const t = fs.statSync(p)
+    console.log(`   ${t.isDirectory() ? '[DIR] ' : '      '}${f}${t.isFile() ? ` (${t.size})` : ''}`)
   }
+
+  flatten(target)
+  console.log('[准备工具] 上提后目录内容:')
+  for (const f of fs.readdirSync(target)) {
+    console.log(`   ${f}`)
+  }
+  ensureExecutable(target)
+
+  // 清理临时目录
+  try {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  } catch {
+    /* 临时文件清理失败不影响结果 */
+  }
+
+  // 校验关键文件
+  const sfx = process.platform === 'win32' ? '.exe' : ''
+  const scrcpyPath = path.join(target, `scrcpy${sfx}`)
+  const adbPath = path.join(target, `adb${sfx}`)
+  if (!fs.existsSync(scrcpyPath)) {
+    throw new Error(`解压后未找到 scrcpy${sfx}，实际内容: ${fs.readdirSync(target).join(', ')}`)
+  }
+  if (!fs.existsSync(adbPath)) {
+    throw new Error(`解压后未找到 adb${sfx}，实际内容: ${fs.readdirSync(target).join(', ')}`)
+  }
+
+  console.log('[准备工具] 完成：scrcpy 与 adb 均已就位')
 }
 
 main().catch((e) => {
   console.error('[准备工具] 失败:', e.message)
+  console.error('[准备工具] 平台:', process.platform, process.arch)
+  console.error('[准备工具] 目录:', RES_TOOLS)
+  if (e.stack) console.error(e.stack)
   process.exit(1)
 })
