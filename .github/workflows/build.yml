@@ -7,7 +7,68 @@ on:
   workflow_dispatch:
 
 jobs:
+  # 先单独创建 Release，避免三个构建 job 并发创建时冲突
+  create-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.create.outputs.result }}
+    steps:
+      - name: Create release
+        id: create
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const tag = context.ref.replace('refs/tags/', '') || 'manual-build'
+            try {
+              const { data } = await github.rest.repos.createRelease({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag_name: tag,
+                name: `MirrorDock ${tag}`,
+                body: [
+                  '跨平台手机投屏工具。',
+                  '',
+                  '## 下载说明',
+                  '',
+                  '| 系统 | 文件 |',
+                  '|---|---|',
+                  '| Windows 10/11 x64 | `.msi` 或 `setup.exe` |',
+                  '| macOS Apple Silicon (M 系列) | `aarch64.dmg` |',
+                  '| macOS Intel | `x64.dmg` |',
+                  '',
+                  '## 安装提示',
+                  '',
+                  '安装包未做代码签名，首次运行系统会拦截：',
+                  '- **Windows**：SmartScreen 提示 → 更多信息 → 仍要运行',
+                  '- **macOS**：右键应用图标 → 打开',
+                  '',
+                  '## 功能',
+                  '',
+                  '- 安卓投屏（scrcpy + adb 已内置，开箱即用）',
+                  '- iPhone 投屏（需 AirPlay 接收端，当前未内置）',
+                ].join('\n'),
+                draft: false,
+                prerelease: false,
+              })
+              core.info(`Release created: ${data.id}`)
+              return data.id
+            } catch (e) {
+              if (e.status === 422) {
+                core.info('Release 已存在，查询现有 ID')
+                const { data } = await github.rest.repos.getReleaseByTag({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  tag: tag,
+                })
+                return data.id
+              }
+              throw e
+            }
+
   build:
+    needs: create-release
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +85,8 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.label }}
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
@@ -71,10 +134,18 @@ jobs:
           test -f "$DIR/adb$EXE" || { echo "缺少 adb$EXE"; exit 1; }
           echo "工具已就位"
 
-      - name: Build
-        run: npm run tauri build -- --target ${{ matrix.target }}
+      # 构建并把安装包上传到已创建的 Release（releaseId 已确定，不会冲突）
+      - name: Build and upload to release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          args: --target ${{ matrix.target }}
 
+      # 同时保留 Artifacts 作为备份
       - name: Collect bundles
+        if: always()
         shell: bash
         run: |
           mkdir -p out
@@ -83,10 +154,11 @@ jobs:
             -exec cp {} out/ \; 2>/dev/null || true
           ls -lh out || true
 
-      - name: Upload
+      - name: Upload artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: MirrorDock-${{ matrix.label }}
           path: out/*
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30
