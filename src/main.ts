@@ -40,6 +40,7 @@ const state = {
   iosName: 'MirrorDock',
   turnScreenOff: false,
   stayAwake: false,
+  diag: null as unknown,
 }
 
 const icons = {
@@ -320,7 +321,17 @@ function toolsPage(): string {
   const allOk = state.tools.scrcpy && state.tools.adb
   const tip = allOk
     ? '组件已随安装包内置，无需下载，可直接使用。'
-    : '部分组件缺失，安装包可能不完整，建议重新安装。'
+    : '部分组件缺失。点击下方「查看诊断」可看到实际查找路径。'
+
+  const diagHtml =
+    state.diag && !allOk
+      ? `<div class="card">
+          <div class="card-title">诊断信息</div>
+          <pre style="font-size:11px;line-height:1.6;color:#a8b0c2;white-space:pre-wrap;word-break:break-all;margin:0">${esc(
+            JSON.stringify(state.diag, null, 2),
+          )}</pre>
+        </div>`
+      : ''
 
   return `
     <div class="page-head">
@@ -331,12 +342,20 @@ function toolsPage(): string {
       <div class="card-title">投屏组件</div>
       <div class="card-desc">${tip}</div>
       ${body}
+      ${
+        !allOk
+          ? `<div style="margin-top:14px">
+              <button class="btn btn-ghost" data-action="diagnose">查看诊断</button>
+            </div>`
+          : ''
+      }
     </div>
+    ${diagHtml}
     <div class="card">
       <div class="card-title">说明</div>
       <div class="card-desc" style="margin-bottom:0;line-height:1.8">
         安卓投屏所需的 scrcpy 与 adb 已随程序打包，安装后立即可用。<br/>
-        iPhone 投屏依赖 AirPlay 接收端，部分平台构建中可能未包含。
+        iPhone 投屏依赖 AirPlay 接收端，当前版本未内置。
       </div>
     </div>
   `
@@ -452,6 +471,16 @@ async function handleAction(el: HTMLElement) {
         await invoke<boolean>('stop_mirror', { id })
         toast('已停止')
         await refreshRunning()
+        break
+      }
+
+      case 'diagnose': {
+        try {
+          state.diag = await invoke('diagnose')
+          render()
+        } catch (e) {
+          toast(String(e), 'err')
+        }
         break
       }
 

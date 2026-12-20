@@ -55,17 +55,66 @@ impl Platform {
 }
 
 /// 从应用资源目录解析内置工具。
-/// `resource_dir` 由 Tauri 的 `app.path().resource_dir()` 提供。
+///
+/// 不同平台/打包方式下，`resource_dir()` 的返回值与实际落盘位置可能不同：
+///   - 有的平台返回 `<安装目录>/resources`，资源在其下
+///   - 有的平台返回 `<安装目录>`，而 resources 内容被平铺进来
+///   - 开发模式下返回 `target/debug`，资源在 `resources/` 子目录
+///
+/// 因此这里做多重探测，按可能性依次尝试，避免因单一假设导致找不到工具。
 pub fn locate_tools(resource_dir: &Path) -> ToolPaths {
     let p = Platform::detect();
     let sfx = p.exe_suffix();
-    let tools_root = resource_dir.join(RESOURCE_TOOLS_DIR).join(p.resource_subdir());
+    let sub = p.resource_subdir();
+    let scrcpy_name = format!("scrcpy{sfx}");
+    let adb_name = format!("adb{sfx}");
+
+    // 候选根目录，按优先级排列，去重
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut push = |c: PathBuf| {
+        if !roots.contains(&c) {
+            roots.push(c);
+        }
+    };
+
+    push(resource_dir.to_path_buf());
+    push(resource_dir.join(RESOURCE_TOOLS_DIR).join(sub));
+    push(resource_dir.join(RESOURCE_TOOLS_DIR));
+    // 开发模式：可执行文件在 target/debug，资源在 src-tauri/resources
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            push(dir.join(RESOURCE_TOOLS_DIR).join(sub));
+            push(dir.join("resources").join(RESOURCE_TOOLS_DIR).join(sub));
+            push(dir.join("resources").join(RESOURCE_TOOLS_DIR));
+        }
+    }
+    // 兜底：从资源目录向上找 resources
+    push(resource_dir.join("resources").join(RESOURCE_TOOLS_DIR).join(sub));
+
+    let mut scrcpy = None;
+    let mut adb = None;
+    let mut uxplay = None;
+
+    for root in &roots {
+        if scrcpy.is_none() {
+            scrcpy = find_exe(root, &scrcpy_name);
+        }
+        if adb.is_none() {
+            adb = find_exe(root, &adb_name);
+        }
+        if uxplay.is_none() {
+            uxplay = find_uxplay(root);
+        }
+        if scrcpy.is_some() && adb.is_some() {
+            break;
+        }
+    }
 
     ToolPaths {
-        scrcpy: find_exe(&tools_root, &format!("scrcpy{sfx}")),
-        adb: find_exe(&tools_root, &format!("adb{sfx}")),
-        uxplay: find_uxplay(&tools_root),
-        bin_dir: tools_root,
+        scrcpy,
+        adb,
+        uxplay,
+        bin_dir: roots.first().cloned().unwrap_or_else(|| resource_dir.to_path_buf()),
     }
 }
 
@@ -80,7 +129,12 @@ fn find_exe(root: &Path, name: &str) -> Option<PathBuf> {
     if !root.is_dir() {
         return None;
     }
-    find_recursive(root, name, 2)
+    // 直接命中优先
+    let direct = root.join(name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    find_recursive(root, name, 3)
 }
 
 fn find_recursive(dir: &Path, name: &str, depth: u8) -> Option<PathBuf> {
@@ -179,5 +233,48 @@ mod e2e_tests {
         }
         assert!(scrcpy.is_some(), "有 adb 但缺 scrcpy，包结构异常");
         assert!(adb.is_some(), "有 scrcpy 但缺 adb，包结构异常");
+    }
+}
+
+#[cfg(test)]
+mod path_probe_tests {
+    use super::*;
+    use std::fs;
+
+    /// 验证资源被平铺到根目录时也能找到（对应 Windows MSI 的常见落盘方式）
+    #[test]
+    fn finds_tools_when_flattened_at_resource_root() {
+        let root = std::env::temp_dir().join("mirrordock_probe_flat");
+        let _ = fs::remove_dir_all(&root);
+        let sub = root.join(Platform::detect().resource_subdir());
+        fs::create_dir_all(&sub).unwrap();
+
+        let sfx = Platform::detect().exe_suffix();
+        fs::write(sub.join(format!("scrcpy{sfx}")), b"x").unwrap();
+        fs::write(sub.join(format!("adb{sfx}")), b"x").unwrap();
+
+        let found = locate_tools(&root);
+        assert!(found.scrcpy.is_some(), "平铺结构下应找到 scrcpy");
+        assert!(found.adb.is_some(), "平铺结构下应找到 adb");
+    }
+
+    /// 验证嵌套在 resources/ 下也能找到
+    #[test]
+    fn finds_tools_under_nested_resources() {
+        let root = std::env::temp_dir().join("mirrordock_probe_nested");
+        let _ = fs::remove_dir_all(&root);
+        let sub = root
+            .join("resources")
+            .join(RESOURCE_TOOLS_DIR)
+            .join(Platform::detect().resource_subdir());
+        fs::create_dir_all(&sub).unwrap();
+
+        let sfx = Platform::detect().exe_suffix();
+        fs::write(sub.join(format!("scrcpy{sfx}")), b"x").unwrap();
+        fs::write(sub.join(format!("adb{sfx}")), b"x").unwrap();
+
+        let found = locate_tools(&root);
+        assert!(found.scrcpy.is_some(), "嵌套结构下应找到 scrcpy");
+        assert!(found.adb.is_some(), "嵌套结构下应找到 adb");
     }
 }

@@ -36,6 +36,37 @@ fn tool_paths(app: tauri::AppHandle) -> Result<tools::ToolPaths, String> {
     locate(&app)
 }
 
+/// 诊断用：返回资源目录与实际探测结果，便于排查"工具缺失"问题
+#[tauri::command]
+fn diagnose(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let res = resource_dir(&app)?;
+    let p = locate(&app)?;
+    let mut listing: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&res) {
+        for e in entries.flatten() {
+            listing.push(e.file_name().to_string_lossy().to_string());
+        }
+    }
+    listing.sort();
+
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.to_string_lossy().to_string()))
+        .unwrap_or_default();
+
+    Ok(serde_json::json!({
+        "resource_dir": res.to_string_lossy(),
+        "resource_dir_children": listing,
+        "exe_dir": exe_dir,
+        "platform_subdir": tools::Platform::detect().resource_subdir(),
+        "found": {
+            "scrcpy": p.scrcpy.as_ref().map(|x| x.to_string_lossy().to_string()),
+            "adb": p.adb.as_ref().map(|x| x.to_string_lossy().to_string()),
+            "uxplay": p.uxplay.as_ref().map(|x| x.to_string_lossy().to_string()),
+        }
+    }))
+}
+
 #[tauri::command]
 fn list_android_devices(app: tauri::AppHandle) -> Result<Vec<device::AndroidDevice>, String> {
     let p = locate(&app)?;
@@ -145,6 +176,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             tool_status,
             tool_paths,
+            diagnose,
             list_android_devices,
             adb_connect,
             adb_disconnect,
