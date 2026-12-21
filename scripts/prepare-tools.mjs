@@ -139,29 +139,42 @@ function extract(archive, outDir, kind) {
 
 function flatten(dir) {
   // scrcpy 包里通常有一层同名目录，把内容上提一层便于查找。
-  // 注意：目录里可能有 .gitkeep，判断时须忽略它，否则上提不会执行。
   const IGNORE = new Set(['.gitkeep', '.DS_Store', 'Thumbs.db'])
   // 目标目录里可能已预先放了 iOS 引擎（macOS 由 CI 编译，文件名 uxplay），
   // 这些不是 scrcpy 包内的文件，若不排除会让 files.length !== 0，
   // 导致上提被跳过、scrcpy 留在子目录里。
   const PREEXISTING = new Set(['uxplay', 'mirror_dock', 'mirror_dock.exe', 'hdc', 'hdc.exe'])
-  const entries = fs
-    .readdirSync(dir, { withFileTypes: true })
-    .filter((e) => !IGNORE.has(e.name) && !PREEXISTING.has(e.name))
-  const dirs = entries.filter((e) => e.isDirectory())
-  const files = entries.filter((e) => e.isFile())
 
-  if (files.length === 0 && dirs.length === 1) {
-    const inner = path.join(dir, dirs[0].name)
-    for (const item of fs.readdirSync(inner)) {
-      const from = path.join(inner, item)
-      const to = path.join(dir, item)
-      // 目标已存在时先删除，避免 Windows 上 rename 失败
-      if (fs.existsSync(to)) fs.rmSync(to, { recursive: true, force: true })
-      fs.renameSync(from, to)
+  const classify = () =>
+    fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => !IGNORE.has(e.name) && !PREEXISTING.has(e.name))
+
+  let entries = classify()
+  let dirs = entries.filter((e) => e.isDirectory())
+  let files = entries.filter((e) => e.isFile())
+
+  // 若同时存在多个目录或既有目录又有文件，说明目录里混入了上一轮构建的残留，
+  // 这种情况上提条件根本不成立。改为找出唯一那个"scrcpy 包目录"（内含 scrcpy 可执行文件），
+  // 只对它做上提，避免被无关残留干扰。
+  if (!(files.length === 0 && dirs.length === 1)) {
+    const pkgDirs = dirs.filter((d) =>
+      fs.existsSync(path.join(dir, d.name, process.platform === 'win32' ? 'scrcpy.exe' : 'scrcpy')),
+    )
+    if (pkgDirs.length !== 1) {
+      return
     }
-    fs.rmdirSync(inner)
+    dirs = pkgDirs
   }
+
+  const inner = path.join(dir, dirs[0].name)
+  for (const item of fs.readdirSync(inner)) {
+    const from = path.join(inner, item)
+    const to = path.join(dir, item)
+    if (fs.existsSync(to)) fs.rmSync(to, { recursive: true, force: true })
+    fs.renameSync(from, to)
+  }
+  fs.rmSync(inner, { recursive: true, force: true })
 }
 
 function ensureExecutable(dir) {
@@ -182,8 +195,10 @@ async function ensureIosEngine(target) {
   // 两个可能的引擎文件名：
   //   Windows -> mirror_dock.exe（MacDock 版 UxPlay 移植）
   //   macOS   -> uxplay（CI 从上游源码编译）
+  // 注意这里不受 FORCE 影响：非 Windows 平台的引擎本来就是外部预置的，
+  // 若因 --force 而重下，只会得到一个不存在的下载地址。
   const candidates = [path.join(target, `mirror_dock${sfx}`), path.join(target, `uxplay${sfx}`)]
-  if (candidates.some((p) => fs.existsSync(p)) && !FORCE) {
+  if (candidates.some((p) => fs.existsSync(p))) {
     console.log('[准备工具] iOS 引擎已就位，跳过')
     return
   }
@@ -264,6 +279,14 @@ async function main() {
 
   console.log(`[准备工具] 平台: ${sub}`)
   fs.mkdirSync(target, { recursive: true })
+
+  // --force 时清掉上一轮 scrcpy 残留，否则旧的可执行文件会让 flatten 判定条件不成立。
+  // 但必须保留预置的 iOS 引擎（macOS 由 CI 在前一步编译产出）与 .gitkeep。
+  const KEEP = new Set(['.gitkeep', '.DS_Store', 'Thumbs.db', 'uxplay', 'mirror_dock', 'mirror_dock.exe', 'hdc', 'hdc.exe', 'licenses', 'source', 'user_guide'])
+  for (const e of fs.readdirSync(target, { withFileTypes: true })) {
+    if (KEEP.has(e.name)) continue
+    fs.rmSync(path.join(target, e.name), { recursive: true, force: true })
+  }
 
   const asset = scrcpyAsset()
   // 压缩包放到系统临时目录，避免污染目标目录、也避免 Windows 文件锁影响 flatten
