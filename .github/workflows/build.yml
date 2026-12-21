@@ -122,25 +122,40 @@ jobs:
         run: |
           set -euo pipefail
           UXPLAY_VERSION="v1.73.7"
+          # 编译在 /tmp 里进行，后续落位需要回到仓库根，先记下来
+          REPO_ROOT="$PWD"
 
-          brew install cmake pkg-config libplist openssl@3
-          # 上游依赖 gstreamer 全家桶，装最小可用集合
-          brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
-                       gst-plugins-ugly gst-libav
+          brew install cmake pkgconf libplist openssl@3
+          # Homebrew 的 gstreamer 是含全套插件的单体包，不存在 gst-plugins-* 独立包，
+          # 依赖里已包含 UxPlay 需要的 libnice/libsrtp/ffmpeg 等。
+          brew install gstreamer
 
           echo "=== 获取 UxPlay $UXPLAY_VERSION ==="
           git clone --depth 1 --branch "$UXPLAY_VERSION" \
             https://github.com/FDH2/UxPlay.git /tmp/uxplay
           cd /tmp/uxplay
 
+          echo "=== 校验依赖可被 pkg-config 解析 ==="
+          export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libplist)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig/gstreamer-1.0:${PKG_CONFIG_PATH:-}"
+          for m in libplist-2.0 openssl gstreamer-1.0 gstreamer-sdp-1.0 \
+                   gstreamer-video-1.0 gstreamer-app-1.0 glib-2.0; do
+            if pkg-config --exists "$m"; then
+              echo "  OK  $m $(pkg-config --modversion "$m" 2>/dev/null)"
+            else
+              echo "  缺失 $m"
+              echo "--- 当前 PKG_CONFIG_PATH 下的 .pc 文件 ---"
+              ls "$(brew --prefix)/lib/pkgconfig" 2>/dev/null | head -40
+              exit 1
+            fi
+          done
+
           echo "=== 编译 ==="
-          export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libplist)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
           cmake . -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix)"
           make -j"$(sysctl -n hw.ncpu)"
 
           test -f uxplay || { echo "编译未产出 uxplay 可执行文件"; ls -la; exit 1; }
 
-          OUT="src-tauri/resources/tools/macos"
+          OUT="$REPO_ROOT/src-tauri/resources/tools/macos"
           mkdir -p "$OUT"
           cp uxplay "$OUT/uxplay"
           cp LICENSE "$OUT/UXPLAY-GPL-3.0.txt"
