@@ -90,8 +90,20 @@ pub fn locate_tools(resource_dir: &Path) -> ToolPaths {
             push(dir.join("resources").join(RESOURCE_TOOLS_DIR));
         }
     }
-    // 兜底：从资源目录向上找 resources
+    // macOS 打包后资源会多套一层 resources：Contents/Resources/resources/tools/<sub>
     push(resource_dir.join("resources").join(RESOURCE_TOOLS_DIR).join(sub));
+    push(resource_dir.join("resources").join(RESOURCE_TOOLS_DIR));
+
+    // 兜底：当前平台子目录没命中时，再逐个试其它平台子目录。
+    // 这样即便 Platform::detect() 判断与包结构不一致（例如非主流构建方式），
+    // 也不会出现"装了工具却全部显示缺失"的情况。
+    for other in ["windows", "macos", "linux"] {
+        if other == sub {
+            continue;
+        }
+        push(resource_dir.join(RESOURCE_TOOLS_DIR).join(other));
+        push(resource_dir.join("resources").join(RESOURCE_TOOLS_DIR).join(other));
+    }
 
     let mut scrcpy = None;
     let mut adb = None;
@@ -352,5 +364,54 @@ mod real_layout_tests {
         let p = found.uxplay.unwrap();
         assert!(p.to_string_lossy().contains("mirror_dock"), "探测到错误的文件: {}", p.display());
         assert!(p.is_file(), "探测到的路径不是文件: {}", p.display());
+    }
+}
+
+#[cfg(test)]
+mod packaged_macos_tests {
+    use super::*;
+    use std::fs;
+
+    /// 复刻 macOS .app 的真实落盘结构：
+    ///   Contents/Resources/resources/tools/macos/{scrcpy,adb,uxplay}
+    /// Tauri 的 resource_dir() 返回 Contents/Resources，而资源被多套了一层 resources。
+    /// 这里把三个平台子目录都写上内容，使验证不依赖测试机自身的平台判定。
+    fn build_fake_app(tag: &str) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("mirrordock_app_{tag}"));
+        let _ = fs::remove_dir_all(&base);
+        let res = base.join("Contents").join("Resources");
+        for plat in ["macos", "windows", "linux"] {
+            let tools = res.join("resources").join(RESOURCE_TOOLS_DIR).join(plat);
+            fs::create_dir_all(&tools).unwrap();
+            for name in ["scrcpy", "adb", "uxplay"] {
+                fs::write(tools.join(name), b"x").unwrap();
+            }
+        }
+        res
+    }
+
+    #[test]
+    fn finds_all_engines_in_nested_macos_app() {
+        let res = build_fake_app("nested");
+        let found = locate_tools(&res);
+        assert!(found.scrcpy.is_some(), "未找到 scrcpy: {}", found.bin_dir.display());
+        assert!(found.adb.is_some(), "未找到 adb");
+        assert!(found.uxplay.is_some(), "未找到 uxplay（iPhone 投屏会不可用）");
+    }
+
+    /// 即使包里只有非当前平台的子目录，也要能找到工具，
+    /// 避免平台判定与包结构不一致时全部显示缺失。
+    #[test]
+    fn falls_back_to_other_platform_subdirs() {
+        let base = std::env::temp_dir().join("mirrordock_app_otherplat");
+        let _ = fs::remove_dir_all(&base);
+        let res = base.join("Contents").join("Resources");
+        // 只放一个与测试机平台无关的子目录
+        let only = res.join("resources").join(RESOURCE_TOOLS_DIR).join("macos");
+        fs::create_dir_all(&only).unwrap();
+        fs::write(only.join("scrcpy"), b"x").unwrap();
+
+        let found = locate_tools(&res);
+        assert!(found.scrcpy.is_some(), "仅存在 macos 子目录时也应找到 scrcpy");
     }
 }
