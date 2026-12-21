@@ -141,7 +141,13 @@ function flatten(dir) {
   // scrcpy 包里通常有一层同名目录，把内容上提一层便于查找。
   // 注意：目录里可能有 .gitkeep，判断时须忽略它，否则上提不会执行。
   const IGNORE = new Set(['.gitkeep', '.DS_Store', 'Thumbs.db'])
-  const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !IGNORE.has(e.name))
+  // 目标目录里可能已预先放了 iOS 引擎（macOS 由 CI 编译，文件名 uxplay），
+  // 这些不是 scrcpy 包内的文件，若不排除会让 files.length !== 0，
+  // 导致上提被跳过、scrcpy 留在子目录里。
+  const PREEXISTING = new Set(['uxplay', 'mirror_dock', 'mirror_dock.exe', 'hdc', 'hdc.exe'])
+  const entries = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((e) => !IGNORE.has(e.name) && !PREEXISTING.has(e.name))
   const dirs = entries.filter((e) => e.isDirectory())
   const files = entries.filter((e) => e.isFile())
 
@@ -173,16 +179,18 @@ function ensureExecutable(dir) {
 async function ensureIosEngine(target) {
   const sfx = process.platform === 'win32' ? '.exe' : ''
 
-  // macOS 上 UxPlay 是原生平台，由 CI 单独编译后预置，这里只做校验
-  const existing = path.join(target, `mirror_dock${sfx}`)
-  if (fs.existsSync(existing) && !FORCE) {
+  // 两个可能的引擎文件名：
+  //   Windows -> mirror_dock.exe（MacDock 版 UxPlay 移植）
+  //   macOS   -> uxplay（CI 从上游源码编译）
+  const candidates = [path.join(target, `mirror_dock${sfx}`), path.join(target, `uxplay${sfx}`)]
+  if (candidates.some((p) => fs.existsSync(p)) && !FORCE) {
     console.log('[准备工具] iOS 引擎已就位，跳过')
     return
   }
 
   if (process.platform !== 'win32') {
-    // macOS/Linux 无预编译包，交由 CI 或本地构建产出后放入；
-    // 缺失时仅告警，不阻塞安卓投屏的构建。
+    // macOS 的引擎由 CI 在前一步编译产出；此处置于 scrcpy 解压之后，
+    // 若真的没编译出来说明上游步骤有问题，但不能因此拖垮安卓投屏的构建。
     console.log('[准备工具] 未找到 iOS 引擎，iPhone 投屏将不可用（不影响安卓投屏）')
     return
   }
