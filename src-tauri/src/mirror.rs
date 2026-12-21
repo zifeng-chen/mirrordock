@@ -166,12 +166,21 @@ pub fn spawn_uxplay(uxplay: &Path, args: &[String]) -> Result<Child, String> {
     cmd.spawn().map_err(|e| format!("启动 uxplay 失败: {e}"))
 }
 
+/// AirPlay 接收端启动参数。
+///
+/// `-n` 是 iPhone 控制中心「屏幕镜像」里显示的名字，`-nh` 表示不加 @电脑名后缀，
+/// 否则在列表里会出现一长串机器名，用户很难选。
+/// `-fs` 让接收窗口直接全屏，`-crop auto` 自动裁掉 iPhone 的上下黑边。
 pub fn default_uxplay_args(name: &str) -> Vec<String> {
     vec![
         "-n".to_string(),
         name.to_string(),
         "-nh".to_string(),
         "-fs".to_string(),
+        "-crop".to_string(),
+        "auto".to_string(),
+        "-ui".to_string(),
+        "zh".to_string(),
     ]
 }
 
@@ -215,5 +224,39 @@ mod tests {
     fn stop_unknown_returns_false() {
         let s = SessionStore::new();
         assert!(!s.stop("nope"));
+    }
+
+    #[test]
+    fn uxplay_args_name_without_host_suffix() {
+        let a = default_uxplay_args("我的电脑");
+        let n = a.iter().position(|s| s == "-n").expect("缺少 -n");
+        assert_eq!(a[n + 1], "我的电脑");
+        // -nh 必须存在，否则 iPhone 列表里会显示 "名称@主机名"
+        assert!(a.contains(&"-nh".to_string()));
+    }
+
+    #[test]
+    fn uxplay_args_fullscreen_and_crop() {
+        let a = default_uxplay_args("X");
+        assert!(a.contains(&"-fs".to_string()), "缺少全屏参数");
+        assert!(a.contains(&"auto".to_string()), "缺少自动裁剪");
+    }
+
+    #[test]
+    fn uxplay_args_are_paired() {
+        // 每个以 - 开头的参数（-nh/-fs 除外）后面都应跟一个值，
+        // 防止将来加参数时漏掉值导致启动失败
+        let a = default_uxplay_args("X");
+        let flag_only = ["-nh", "-fs"];
+        let mut i = 0;
+        while i < a.len() {
+            if a[i].starts_with('-') && !flag_only.contains(&a[i].as_str()) {
+                assert!(i + 1 < a.len(), "参数 {} 缺少取值", a[i]);
+                assert!(!a[i + 1].starts_with('-'), "参数 {} 的取值不能是另一个参数", a[i]);
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
     }
 }

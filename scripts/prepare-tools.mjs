@@ -19,6 +19,13 @@ const ROOT = path.resolve(__dirname, '..')
 const RES_TOOLS = path.join(ROOT, 'src-tauri', 'resources', 'tools')
 
 const SCRCPY_VERSION = '3.1'
+
+// iOS AirPlay 接收端：MacDock 作者维护的 UxPlay Windows 原生移植。
+// 体积仅 12MB 且自带源码，避免了上游 UxPlay 依赖 GStreamer 难以移植的问题。
+// 该二进制为 GPL-3.0，随包附带的 source/ 与 licenses/ 需一并分发以合规。
+const IOS_ENGINE_REPO = 'bestkakkoii/MirrorDock'
+const IOS_ENGINE_TAG = 'win-native-1.12'
+
 const FORCE = process.argv.includes('--force')
 
 function platformDir() {
@@ -155,8 +162,79 @@ function ensureExecutable(dir) {
   if (process.platform === 'win32') return
   for (const name of fs.readdirSync(dir)) {
     const p = path.join(dir, name)
-    if (fs.statSync(p).isFile() && (name === 'scrcpy' || name === 'adb' || name === 'uxplay')) {
+    if (!fs.statSync(p).isFile()) continue
+    // macOS 的 uxplay 由 CI 预先编译放入，同样需要可执行位
+    if (name === 'scrcpy' || name === 'adb' || name === 'uxplay' || name === 'hdc') {
       fs.chmodSync(p, 0o755)
+    }
+  }
+}
+
+async function ensureIosEngine(target) {
+  const sfx = process.platform === 'win32' ? '.exe' : ''
+
+  // macOS 上 UxPlay 是原生平台，由 CI 单独编译后预置，这里只做校验
+  const existing = path.join(target, `mirror_dock${sfx}`)
+  if (fs.existsSync(existing) && !FORCE) {
+    console.log('[准备工具] iOS 引擎已就位，跳过')
+    return
+  }
+
+  if (process.platform !== 'win32') {
+    // macOS/Linux 无预编译包，交由 CI 或本地构建产出后放入；
+    // 缺失时仅告警，不阻塞安卓投屏的构建。
+    console.log('[准备工具] 未找到 iOS 引擎，iPhone 投屏将不可用（不影响安卓投屏）')
+    return
+  }
+
+  const asset = `https://github.com/${IOS_ENGINE_REPO}/releases/download/${IOS_ENGINE_TAG}/mirror_dock_win64.zip`
+  console.log(`[准备工具] 下载 iOS 引擎 ${asset}`)
+
+  const os = await import('node:os')
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mirrordock-ios-'))
+  const zipPath = path.join(tmpDir, 'mirror_dock_win64.zip')
+  const stageDir = path.join(tmpDir, 'stage')
+
+  try {
+    await download(asset, zipPath)
+    const size = fs.statSync(zipPath).size
+    if (size < 1024 * 1024) {
+      throw new Error(`iOS 引擎下载文件过小 (${size} 字节)`)
+    }
+    extract(zipPath, stageDir, 'zip')
+
+    // 包内结构为 MirrorDock/{mirror_dock.exe, licenses/, user_guide/, source/, *.cmd}
+    // 只取运行时与合规所需内容，丢掉说明书等无关文件
+    const inner = path.join(stageDir, 'MirrorDock')
+    if (!fs.existsSync(path.join(inner, `mirror_dock${sfx}`))) {
+      throw new Error(`iOS 引擎包结构异常，未找到 mirror_dock${sfx}`)
+    }
+
+    copyDir(inner, target)
+
+    // GPL-3.0 要求分发二进制时提供对应源码，必须随包保留
+    if (!fs.existsSync(path.join(target, 'source'))) {
+      throw new Error('iOS 引擎缺少 source/ 目录，分发将不符合 GPL-3.0，已中止')
+    }
+    console.log('[准备工具] iOS 引擎已就位（含 licences 与 GPL 源码）')
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    } catch {
+      /* 临时目录清理失败不影响结果 */
+    }
+  }
+}
+
+function copyDir(from, to) {
+  fs.mkdirSync(to, { recursive: true })
+  for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+    const src = path.join(from, e.name)
+    const dst = path.join(to, e.name)
+    if (e.isDirectory()) {
+      copyDir(src, dst)
+    } else {
+      fs.copyFileSync(src, dst)
     }
   }
 }
@@ -165,14 +243,15 @@ async function main() {
   const sub = platformDir()
   const target = path.join(RES_TOOLS, sub)
 
-  if (fs.existsSync(target) && !FORCE) {
-    const hasScrcpy = fs
-      .readdirSync(target)
-      .some((f) => f.includes('scrcpy') || fs.existsSync(path.join(target, f, 'scrcpy')))
-    if (hasScrcpy) {
-      console.log(`[准备工具] ${sub} 已存在，跳过（--force 可强制重下）`)
-      return
-    }
+  const sfx0 = process.platform === 'win32' ? '.exe' : ''
+  const alreadyReady =
+    fs.existsSync(path.join(target, `scrcpy${sfx0}`)) &&
+    // iOS 引擎只在 Windows 上强制要求，其它平台允许缺失
+    (process.platform !== 'win32' || fs.existsSync(path.join(target, `mirror_dock${sfx0}`)))
+
+  if (fs.existsSync(target) && !FORCE && alreadyReady) {
+    console.log(`[准备工具] ${sub} 已存在，跳过（--force 可强制重下）`)
+    return
   }
 
   console.log(`[准备工具] 平台: ${sub}`)
@@ -230,6 +309,17 @@ async function main() {
   }
 
   console.log('[准备工具] 完成：scrcpy 与 adb 均已就位')
+
+  // iOS 引擎放在 scrcpy 解压之后，避免其自带的 cmd/说明书被 flatten 影响
+  await ensureIosEngine(target)
+
+  const iosEngine = path.join(target, `mirror_dock${sfx}`)
+  if (fs.existsSync(iosEngine)) {
+    const mb = (fs.statSync(iosEngine).size / 1048576).toFixed(1)
+    console.log(`[准备工具] iPhone 投屏可用（mirror_dock${sfx}, ${mb} MB）`)
+  } else if (process.platform === 'win32') {
+    throw new Error('Windows 构建必须内置 iOS 引擎，否则 iPhone 投屏不可用')
+  }
 
   // hdc（鸿蒙）没有官方独立分发，只能从 DevEco Studio 提取，体积达数 GB，
   // 因此这里只做探测：仓库里预置了就保留，没有就跳过，不阻塞构建。

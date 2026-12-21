@@ -128,9 +128,16 @@ pub fn locate_tools(resource_dir: &Path) -> ToolPaths {
 
 fn find_uxplay(dir: &Path) -> Option<PathBuf> {
     let sfx = Platform::detect().exe_suffix();
-    // uxplay 在不同构建产物中可能命名为 uxplay 或 mirror_dock
-    find_exe(dir, &format!("uxplay{sfx}"))
-        .or_else(|| find_exe(dir, &format!("mirror_dock{sfx}")))
+    // AirPlay 接收端在不同构建里文件名不同：
+    //   - Windows：MacDock 版 UxPlay 移植，名为 mirror_dock.exe
+    //   - macOS/Linux：上游 UxPlay，名为 uxplay
+    find_exe(dir, &format!("mirror_dock{sfx}"))
+        .or_else(|| find_exe(dir, &format!("uxplay{sfx}")))
+        // 兜底：安装目录里若混入了另一平台的产物，也认出来，
+        // 避免因后缀不符而误报"引擎缺失"。启动时会因平台不符自然失败，
+        // 但这比让界面显示"缺失"更容易排查。
+        .or_else(|| find_exe(dir, "mirror_dock.exe"))
+        .or_else(|| find_exe(dir, "uxplay"))
 }
 
 fn find_exe(root: &Path, name: &str) -> Option<PathBuf> {
@@ -220,6 +227,46 @@ mod tests {
         assert!(t.scrcpy.is_none());
         assert!(t.adb.is_none());
     }
+
+    /// Windows 包的 AirPlay 引擎文件名是 mirror_dock.exe
+    #[test]
+    fn finds_mirror_dock_as_airplay_engine() {
+        let root = tmpdir("iosexe");
+        let sfx = Platform::detect().exe_suffix();
+        fs::write(root.join(format!("mirror_dock{sfx}")), b"x").unwrap();
+
+        let found = find_uxplay(&root);
+        assert!(found.is_some(), "应识别 mirror_dock 为 AirPlay 引擎");
+        assert!(found.unwrap().file_name().unwrap().to_string_lossy().contains("mirror_dock"));
+    }
+
+    /// macOS 上编译出的上游 UxPlay 文件名是 uxplay
+    #[test]
+    fn finds_uxplay_named_engine() {
+        let root = tmpdir("iosuxplay");
+        let sfx = Platform::detect().exe_suffix();
+        fs::write(root.join(format!("uxplay{sfx}")), b"x").unwrap();
+
+        assert!(find_uxplay(&root).is_some(), "应识别 uxplay 为 AirPlay 引擎");
+    }
+
+    /// mirror_dock 优先于 uxplay，两者同时存在时不应歧义
+    #[test]
+    fn airplay_engine_prefers_mirror_dock() {
+        let root = tmpdir("iosprefer");
+        let sfx = Platform::detect().exe_suffix();
+        fs::write(root.join(format!("mirror_dock{sfx}")), b"x").unwrap();
+        fs::write(root.join(format!("uxplay{sfx}")), b"x").unwrap();
+
+        let name = find_uxplay(&root).unwrap().file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with("mirror_dock"));
+    }
+
+    #[test]
+    fn no_airplay_engine_returns_none() {
+        let root = tmpdir("iosnone");
+        assert!(find_uxplay(&root).is_none());
+    }
 }
 
 #[cfg(test)]
@@ -284,5 +331,26 @@ mod path_probe_tests {
         let found = locate_tools(&root);
         assert!(found.scrcpy.is_some(), "嵌套结构下应找到 scrcpy");
         assert!(found.adb.is_some(), "嵌套结构下应找到 adb");
+    }
+}
+
+#[cfg(test)]
+mod real_layout_tests {
+    use super::*;
+
+    /// 用仓库里实际放入的 iOS 引擎验证探测链路（未放置时跳过）
+    #[test]
+    fn detects_airplay_engine_in_real_resource_dir() {
+        let res = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let win = res.join(RESOURCE_TOOLS_DIR).join("windows");
+        let exe = win.join("mirror_dock.exe");
+        if !exe.is_file() {
+            return; // 未准备 iOS 引擎，跳过
+        }
+        let found = locate_tools(&res);
+        assert!(found.uxplay.is_some(), "资源目录中存在 mirror_dock.exe 但未探测到");
+        let p = found.uxplay.unwrap();
+        assert!(p.to_string_lossy().contains("mirror_dock"), "探测到错误的文件: {}", p.display());
+        assert!(p.is_file(), "探测到的路径不是文件: {}", p.display());
     }
 }

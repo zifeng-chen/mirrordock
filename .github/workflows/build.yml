@@ -47,7 +47,9 @@ jobs:
                   '## 功能',
                   '',
                   '- 安卓投屏（scrcpy + adb 已内置，开箱即用）',
-                  '- iPhone 投屏（需 AirPlay 接收端，当前未内置）',
+                  '- iPhone 投屏（AirPlay 接收端已内置，Windows 与 macOS 均可用）',
+                  '- 鸿蒙投屏（需设备支持 hdc 调试，引擎需单独预置）',
+                  '- 局域网自动发现设备，支持深色/浅色主题与托盘驻留',
                 ].join('\n'),
                 draft: false,
                 prerelease: false,
@@ -112,6 +114,41 @@ jobs:
       - name: Install npm deps
         run: npm ci
 
+      # macOS 没有现成的 Windows 那套预编译 AirPlay 引擎，改为在 CI 里编译
+      # 上游 UxPlay。macOS 是 UxPlay 的原生平台，依赖最少。
+      - name: Build UxPlay (macOS AirPlay receiver)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          UXPLAY_VERSION="v1.73.7"
+
+          brew install cmake pkg-config libplist openssl@3
+          # 上游依赖 gstreamer 全家桶，装最小可用集合
+          brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
+                       gst-plugins-ugly gst-libav
+
+          echo "=== 获取 UxPlay $UXPLAY_VERSION ==="
+          git clone --depth 1 --branch "$UXPLAY_VERSION" \
+            https://github.com/FDH2/UxPlay.git /tmp/uxplay
+          cd /tmp/uxplay
+
+          echo "=== 编译 ==="
+          export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libplist)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          cmake . -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix)"
+          make -j"$(sysctl -n hw.ncpu)"
+
+          test -f uxplay || { echo "编译未产出 uxplay 可执行文件"; ls -la; exit 1; }
+
+          OUT="src-tauri/resources/tools/macos"
+          mkdir -p "$OUT"
+          cp uxplay "$OUT/uxplay"
+          cp LICENSE "$OUT/UXPLAY-GPL-3.0.txt"
+          chmod +x "$OUT/uxplay"
+          echo "=== UxPlay 已就位 ==="
+          ls -la "$OUT"
+          file "$OUT/uxplay"
+
       # 下载对应平台的 scrcpy 并解压到 src-tauri/resources/tools/，
       # Tauri 打包时会把它一并放进安装目录，实现"内置工具"。
       - name: Prepare bundled tools
@@ -132,6 +169,16 @@ jobs:
           ls -la "$DIR"
           test -f "$DIR/scrcpy$EXE" || { echo "缺少 scrcpy$EXE"; exit 1; }
           test -f "$DIR/adb$EXE" || { echo "缺少 adb$EXE"; exit 1; }
+
+          # iPhone 投屏引擎：Windows 用 mirror_dock.exe，macOS 用 uxplay
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            test -f "$DIR/mirror_dock.exe" || { echo "缺少 iOS 引擎 mirror_dock.exe"; exit 1; }
+            test -d "$DIR/source" || { echo "缺少 GPL 源码 source/，分发不合规"; exit 1; }
+            echo "iOS 引擎(Windows): mirror_dock.exe"
+          else
+            test -f "$DIR/uxplay" || { echo "缺少 iOS 引擎 uxplay"; exit 1; }
+            echo "iOS 引擎(macOS): uxplay"
+          fi
           echo "工具已就位"
 
       # 构建并把安装包上传到已创建的 Release（releaseId 已确定，不会冲突）

@@ -427,10 +427,17 @@ function renderDeviceActions(d: Device, running: boolean): string {
     return `<button class="btn btn-danger btn-flex" data-act="stop">${ICONS.stop}停止投屏</button>`;
   }
   if (d.platform === 'ios') {
+    // 引擎缺失时不要让用户点了才报错，直接说明原因
+    if (!state.tools?.uxplay) {
+      return `<button class="btn btn-ghost btn-flex" data-act="hint">${ICONS.play}AirPlay 引擎缺失</button>`;
+    }
     return `
       <button class="btn btn-primary btn-flex" data-act="start">${ICONS.play}启动接收端</button>
       <button class="btn btn-ghost" data-act="hint">怎么投？</button>
     `;
+  }
+  if (d.platform === 'harmony' && !state.tools?.hdc) {
+    return `<button class="btn btn-ghost btn-flex" data-act="hint">鸿蒙引擎未内置</button>`;
   }
   if (d.state === 'unauthorized') {
     return `<button class="btn btn-ghost btn-flex" data-act="hint">请在手机上允许调试</button>`;
@@ -486,7 +493,13 @@ async function doManualConnect() {
 async function handleDeviceAction(act: string, d: Device) {
   if (act === 'hint') {
     if (d.platform === 'ios') {
-      toast('启动接收端后，在 iPhone 控制中心点「屏幕镜像」选择本机');
+      if (!state.tools?.uxplay) {
+        toast('安装包内缺少 AirPlay 引擎，请重新安装完整版本', 'err');
+      } else {
+        toast('点「启动接收端」，然后在 iPhone 控制中心点「屏幕镜像」选本机');
+      }
+    } else if (d.platform === 'harmony') {
+      toast('鸿蒙投屏需内置 hdc 引擎，当前安装包未包含', 'err');
     } else {
       toast('请在手机开发者选项里打开「USB 调试」并允许此电脑');
     }
@@ -521,7 +534,9 @@ async function handleDeviceAction(act: string, d: Device) {
           stayAwake: state.prefs?.stay_awake ?? false,
         });
       } else {
-        toast('鸿蒙投屏引擎尚未内置，暂不可用', 'err');
+        // 鸿蒙投屏需要 hdc 引擎，但 hdc 无官方独立分发，本项目暂未内置。
+        // 这里不假装能启动，直接说明情况。
+        toast('鸿蒙投屏引擎（hdc）未内置，暂不支持', 'err');
         return;
       }
       state.running.add(d.id);

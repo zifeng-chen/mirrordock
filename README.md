@@ -99,20 +99,41 @@ Android 11+ 无线调试会额外产生 `._adb-tls-connect._tcp` 类序列号，
 
 ## 关于 iPhone 投屏
 
-**当前未内置 uxplay。**
+**已内置，开箱即用。**
 
-原因：UxPlay 官方（FDH2/UxPlay）**只发布源码和打包配置，从不提供预编译二进制**。
-`mirror_dock.exe` 这类现成二进制是第三方自行编译的产物，无法从官方渠道获取。
+UxPlay 上游（FDH2/UxPlay）只发布源码，但社区有现成的 Windows 原生移植：
+[bestkakkoii/MirrorDock](https://github.com/bestkakkoii/MirrorDock) 重写了媒体引擎，
+用 ffmpeg 替代 GStreamer，产出单文件 `mirror_dock.exe`（约 12 MB），
+比上游方案体积小得多，也不需要用户装 GStreamer 运行时。
 
-如果需要 iPhone 投屏，可选方案：
+两个平台的获取方式：
 
-1. **自行编译 uxplay** 后放入 `src-tauri/resources/tools/<platform>/`
-   - macOS 需 Homebrew 安装 `libplist openssl@3` + GStreamer
-   - Windows 需 GStreamer runtime，编译链复杂
-2. **接入第三方预编译版本**（需确认来源可靠性与许可证合规）
-3. 程序检测到 `uxplay` 或 `mirror_dock` 二进制时，iPhone 投屏自动可用
+| 平台 | 引擎文件 | 来源 |
+|---|---|---|
+| Windows | `mirror_dock.exe` | 构建时从 `win-native-1.12` release 下载 |
+| macOS | `uxplay` | CI 从上游 `v1.73.7` 源码编译 |
 
-检测逻辑在 `tools.rs::find_uxplay()`，同时支持 `uxplay` 和 `mirror_dock` 两种命名。
+macOS 是 UxPlay 的原生平台，依赖最少，所以直接编译更可控。
+
+### 使用流程
+
+1. 在设备列表点 iPhone 卡片的「启动接收端」
+2. iPhone 上滑打开控制中心 →「屏幕镜像」
+3. 选择列表里出现的本机名称
+
+接收端名称用 `-n <名称> -nh` 传入，`-nh` 表示不加 `@主机名` 后缀，
+否则 iPhone 列表里会显示一长串机器名，很难辨认。
+
+## 关于鸿蒙投屏
+
+**当前不支持。**
+
+`hdc` 没有官方独立分发包，只随 DevEco Studio（数 GB）提供；
+且 hdc 不支持 mDNS 发现，无法像安卓那样自动搜到设备。
+
+本项目保留了 hdc 的完整探测与连接代码（`tools.rs`、`discovery.rs`），
+只要把 `hdc` 可执行文件放入 `src-tauri/resources/tools/<platform>/`，
+设备扫描和手动连接就会自动启用。
 
 ## 组件许可
 
@@ -120,16 +141,22 @@ Android 11+ 无线调试会额外产生 `._adb-tls-connect._tcp` 类序列号，
 |---|---|---|
 | scrcpy | Apache-2.0 | 随包分发，独立进程调用 |
 | adb | Apache-2.0 | scrcpy 包内自带 |
-| uxplay | GPL-3.0 | 未内置；如引入需遵守 GPL |
+| UxPlay | **GPL-3.0** | 随包分发，独立进程调用 |
 
-主程序自身为独立进程调度 scrcpy，不链接其代码。
+主程序以独立进程方式调度各引擎（`Command::spawn`），不链接其代码，属许可意义上的单纯聚合。
+
+GPL-3.0 要求分发二进制时提供源码，本项目已履行：
+Windows 包内附 `source/` 目录（`mirror_dock.exe` 完整源码），
+macOS 的 `uxplay` 由 CI 从公开上游源码编译。
+完整声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 已知限制
 
-1. **无法交叉编译** — Window/macOS 包需在对应系统构建
+1. **无法交叉编译** — Windows/macOS 包需在对应系统构建
 2. **macOS 首次运行** — 未签名可能被 Gatekeeper 拦截，需右键打开
 3. **Windows SmartScreen** — 未签名安装包会提示，点"仍要运行"
-4. **安装包体积** — 含 scrcpy 后约 8-10 MB（压缩后）
+4. **安装包体积** — 含 scrcpy + iOS 引擎后约 30 MB（压缩前）
+5. **鸿蒙投屏不可用** — 见上节说明
 
 ## 测试
 
