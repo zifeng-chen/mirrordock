@@ -18,7 +18,9 @@ pub struct AdbResult {
 }
 
 fn run_adb(adb: &Path, args: &[&str]) -> AdbResult {
-    match Command::new(adb).args(args).output() {
+    let mut cmd = Command::new(adb);
+    cmd.args(args);
+    match crate::noconsole::quiet(&mut cmd).output() {
         Ok(out) => AdbResult {
             ok: out.status.success(),
             stdout: String::from_utf8_lossy(&out.stdout).to_string(),

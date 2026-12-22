@@ -139,11 +139,7 @@ pub fn spawn_scrcpy(
         .stderr(Stdio::null())
         .stdin(Stdio::null());
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    crate::noconsole::quiet(&mut cmd);
 
     cmd.spawn().map_err(|e| format!("启动 scrcpy 失败: {e}"))
 }
@@ -157,11 +153,7 @@ pub fn spawn_uxplay(uxplay: &Path, args: &[String]) -> Result<Child, String> {
         .stderr(Stdio::null())
         .stdin(Stdio::null());
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
+    crate::noconsole::quiet(&mut cmd);
 
     cmd.spawn().map_err(|e| format!("启动 uxplay 失败: {e}"))
 }

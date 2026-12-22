@@ -368,7 +368,7 @@ function renderDevicesView(): HTMLElement {
         ${ICONS.empty}
         <div>当前筛选下没有设备</div>
         <div style="font-size:12px;opacity:.8">
-          安卓：需开启「无线调试」· iPhone：同一 Wi-Fi · 鸿蒙：需 USB 或手动连接
+          安卓：需开启「无线调试」· iPhone：点上方「开启接收」后用控制中心镜像 · 鸿蒙：需 USB 或手动连接
         </div>
       </div>
     `);
@@ -392,7 +392,7 @@ function renderDeviceCard(d: Device): HTMLElement {
   const sourceText: Record<string, string> = {
     usb: 'USB 连接',
     mdns: '无线调试',
-    bonjour: 'AirPlay 发现',
+    bonjour: 'AirPlay 接收端',
     manual: '手动添加',
   };
 
@@ -405,7 +405,13 @@ function renderDeviceCard(d: Device): HTMLElement {
             ${esc(d.name)}
             <span class="badge ${d.platform === 'android' ? 'droid' : d.platform === 'ios' ? 'ios' : 'harmony'}">${PLATFORM_LABEL[d.platform]}</span>
           </div>
-          <div class="dev-serial">${esc(d.address || d.id)}</div>
+          <div class="dev-serial">${esc(
+            d.platform === 'ios'
+              ? d.address
+                ? `本机 ${d.address} · 手机需在同一 Wi-Fi`
+                : '本机 · 手机需在同一 Wi-Fi'
+              : d.address || d.id,
+          )}</div>
         </div>
       </div>
       <div class="dev-meta">
@@ -432,7 +438,7 @@ function renderDeviceActions(d: Device, running: boolean): string {
       return `<button class="btn btn-ghost btn-flex" data-act="hint">${ICONS.play}AirPlay 引擎缺失</button>`;
     }
     return `
-      <button class="btn btn-primary btn-flex" data-act="start">${ICONS.play}启动接收端</button>
+      <button class="btn btn-primary btn-flex" data-act="start">${ICONS.play}开启接收</button>
       <button class="btn btn-ghost" data-act="hint">怎么投？</button>
     `;
   }
@@ -496,7 +502,7 @@ async function handleDeviceAction(act: string, d: Device) {
       if (!state.tools?.uxplay) {
         toast('安装包内缺少 AirPlay 引擎，请重新安装完整版本', 'err');
       } else {
-        toast('点「启动接收端」，然后在 iPhone 控制中心点「屏幕镜像」选本机');
+        toast('点「开启接收」，然后在 iPhone 控制中心点「屏幕镜像」，选中本机名称');
       }
     } else if (d.platform === 'harmony') {
       toast('鸿蒙投屏需内置 hdc 引擎，当前安装包未包含', 'err');

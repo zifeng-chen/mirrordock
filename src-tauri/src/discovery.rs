@@ -41,6 +41,22 @@ impl Device {
         }
     }
 
+    /// 本机 AirPlay 接收端。
+    /// AirPlay 由手机主动发起连接，电脑侧发现的是「接收端」而非手机，
+    /// 所以这张卡片代表的是本机，而不是某台具体的 iPhone。
+    pub fn ios_receiver(addr: Option<&str>) -> Self {
+        Self {
+            id: "ios:receiver".into(),
+            name: "AirPlay 接收端".into(),
+            platform: "ios".into(),
+            state: "ready".into(),
+            source: "bonjour".into(),
+            address: addr.map(|s| s.to_string()),
+            model: Some("iPhone / iPad 屏幕镜像".into()),
+            can_start: true,
+        }
+    }
+
     pub fn ios(name: &str, addr: &str) -> Self {
         Self {
             id: format!("ios:{addr}"),
@@ -126,7 +142,9 @@ pub fn parse_hdc_targets(output: &str) -> Vec<String> {
 }
 
 pub fn adb_mdns_services(adb: &Path) -> Vec<String> {
-    let out = Command::new(adb).args(["mdns", "services"]).output();
+    let mut cmd = Command::new(adb);
+    cmd.args(["mdns", "services"]);
+    let out = crate::noconsole::quiet(&mut cmd).output();
     match out {
         Ok(o) if o.status.success() => {
             parse_mdns_services(&String::from_utf8_lossy(&o.stdout))
@@ -136,15 +154,18 @@ pub fn adb_mdns_services(adb: &Path) -> Vec<String> {
 }
 
 pub fn connect_wireless_quiet(adb: &Path, addr: &str) -> bool {
-    Command::new(adb)
-        .args(["connect", addr])
+    let mut cmd = Command::new(adb);
+    cmd.args(["connect", addr]);
+    crate::noconsole::quiet(&mut cmd)
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
 pub fn hdc_list_targets(hdc: &Path) -> Vec<String> {
-    let out = Command::new(hdc).args(["list", "targets"]).output();
+    let mut cmd = Command::new(hdc);
+    cmd.args(["list", "targets"]);
+    let out = crate::noconsole::quiet(&mut cmd).output();
     match out {
         Ok(o) if o.status.success() => parse_hdc_targets(&String::from_utf8_lossy(&o.stdout)),
         _ => Vec::new(),
@@ -152,7 +173,9 @@ pub fn hdc_list_targets(hdc: &Path) -> Vec<String> {
 }
 
 pub fn hdc_connect(hdc: &Path, addr: &str) -> bool {
-    Command::new(hdc).args(["tconn", addr]).output().map(|o| o.status.success()).unwrap_or(false)
+    let mut cmd = Command::new(hdc);
+    cmd.args(["tconn", addr]);
+    crate::noconsole::quiet(&mut cmd).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -230,6 +253,22 @@ mod tests {
     #[test]
     fn hdc_empty_marker() {
         assert!(parse_hdc_targets("[Empty]").is_empty());
+    }
+
+    #[test]
+    fn ios_receiver_is_actionable() {
+        let d = Device::ios_receiver(Some("192.168.2.57"));
+        assert_eq!(d.platform, "ios");
+        assert!(d.can_start, "接收端必须可启动");
+        assert_eq!(d.address.as_deref(), Some("192.168.2.57"));
+        assert_eq!(d.source, "bonjour");
+    }
+
+    #[test]
+    fn ios_receiver_without_address() {
+        let d = Device::ios_receiver(None);
+        assert!(d.can_start);
+        assert!(d.address.is_none());
     }
 
     #[test]

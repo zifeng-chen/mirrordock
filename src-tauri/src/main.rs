@@ -1,4 +1,4 @@
-use mirrordock_lib::{device, discovery, mirror, prefs, tools};
+use mirrordock_lib::{bonjour, device, discovery, mirror, prefs, tools};
 use mirror::SessionStore;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -131,6 +131,13 @@ fn scan_devices(app: tauri::AppHandle) -> Result<Vec<discovery::Device>, String>
             }
             out.push(discovery::Device::harmony(&target, None));
         }
+    }
+
+    // AirPlay 的发现方向与安卓相反：接收端广播、手机查找。
+    // 因此不可能「扫描出 iPhone」，能扫描出的是本机接收端。
+    // 把接收端当作一个可操作设备呈现，用户才不会以为功能坏了。
+    if p.uxplay.is_some() {
+        out.push(discovery::Device::ios_receiver(bonjour::local_ipv4().as_deref()));
     }
 
     Ok(out)
